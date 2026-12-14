@@ -77,6 +77,17 @@ export class DaemonClient {
         return this._call('SetPinned', new GLib.Variant('(tb)', [id, pinned]), null);
     }
 
+    /** Move a pinned entry to `position` (0 = top) among the pinned entries. */
+    movePinned(id, position) {
+        return this._call('MovePinned', new GLib.Variant('(tu)', [id, position]), null);
+    }
+
+    /** @returns {Promise<number>} how many entries were removed */
+    async clear(keepPinned) {
+        const reply = await this._call('Clear', new GLib.Variant('(b)', [keepPinned]), '(u)');
+        return reply.deepUnpack()[0];
+    }
+
     /** @returns {Promise<number>} unpinned entries the daemon keeps */
     async getMaxItems() {
         const reply = await this._call(

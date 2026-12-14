@@ -92,6 +92,16 @@ class ServiceTests(unittest.TestCase):
             self.call("GetContent", GLib.Variant("(t)", (999_999,)))
         self.assertEqual(Gio.DBusError.get_remote_error(caught.exception), ERROR_NOT_FOUND)
 
+    def test_move_pinned(self):
+        ids = [self.call("AddText", GLib.Variant("(s)", (word,))).unpack()[0] for word in ("a", "b")]
+        for entry_id in ids:
+            self.call("SetPinned", GLib.Variant("(tb)", (entry_id, True)))
+        self.call("MovePinned", GLib.Variant("(tu)", (ids[0], 0)))
+        self.assertEqual([hit[2] for hit in self.search("")][:2], ["a", "b"])
+        with self.assertRaises(GLib.Error) as caught:
+            self.call("MovePinned", GLib.Variant("(tu)", (999_999, 0)))
+        self.assertEqual(Gio.DBusError.get_remote_error(caught.exception), ERROR_NOT_FOUND)
+
     def test_bad_mode_is_invalid_args(self):
         with self.assertRaises(GLib.Error):
             self.search("x", mode="psychic")

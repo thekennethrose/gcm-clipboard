@@ -78,6 +78,9 @@ class History:
     def set_pinned(self, entry_id: int, pinned: bool) -> bool:
         return self._changed_if(self._store.set_pinned(entry_id, pinned))
 
+    def move_pinned(self, entry_id: int, position: int) -> bool:
+        return self._changed_if(self._store.move_pinned(entry_id, position))
+
     def clear(self, keep_pinned: bool = True) -> int:
         removed = self._store.clear(keep_pinned)
         self._changed_if(removed > 0)
@@ -113,7 +116,7 @@ class History:
             listener()
 
     def _candidates(self) -> tuple[list[IndexItem], list[IndexItem]]:
-        """(pinned, unpinned), each newest-first."""
+        """(pinned, unpinned): pinned in their pinned order, the rest newest-first."""
         if self._index is None:
             pinned: list[IndexItem] = []
             unpinned: list[IndexItem] = []

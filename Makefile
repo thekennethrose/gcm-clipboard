@@ -47,8 +47,8 @@ install-daemon:
 	mkdir -p $(LIB_DIR) $(UNIT_DIR) $(DBUS_DIR)
 	rm -rf $(LIB_DIR)/gcm_clipboard
 	cp -r daemon/gcm_clipboard $(LIB_DIR)/
-	cp packaging/gcm-clipboard.service $(UNIT_DIR)/
-	cp packaging/io.github.gcmclipboard.Daemon.service $(DBUS_DIR)/
+	install -m 644 packaging/gcm-clipboard.service $(UNIT_DIR)/
+	install -m 644 packaging/io.github.gcmclipboard.Daemon.service $(DBUS_DIR)/
 	systemctl --user daemon-reload
 	systemctl --user enable --now gcm-clipboard.service
 	systemctl --user restart gcm-clipboard.service

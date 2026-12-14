@@ -46,6 +46,12 @@
       <arg name="id" type="t" direction="in"/>
       <arg name="pinned" type="b" direction="in"/>
     </method>
+    <!-- Move a pinned entry to position (0 = top) among the pinned entries.
+         Search with an empty query lists pinned entries in this order. -->
+    <method name="MovePinned">
+      <arg name="id" type="t" direction="in"/>
+      <arg name="position" type="u" direction="in"/>
+    </method>
     <method name="Clear">
       <arg name="keep_pinned" type="b" direction="in"/>
       <arg name="removed" type="u" direction="out"/>

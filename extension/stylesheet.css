@@ -76,7 +76,8 @@
 
 .gcm-clipboard-separator { padding: 0 12px; }
 
-.gcm-clipboard-shortcut {
+.gcm-clipboard-shortcut,
+.gcm-clipboard-clear {
   padding: 4px 12px;
   border-radius: 8px;
   font-weight: normal;
@@ -89,4 +90,30 @@
   min-height: 0;
   padding: 4px 8px;
   border-radius: 8px;
+}
+
+/* Between pinned and unpinned rows. */
+.gcm-clipboard-separator.gcm-clipboard-list-separator { padding: 3px 10px; }
+
+/* ---- row menu (right-click) ---- */
+
+.gcm-clipboard-menu {
+  padding: 4px;
+  spacing: 2px;
+  border-radius: 12px;
+  min-width: 140px;
+}
+
+.gcm-clipboard-menu-item {
+  padding: 6px 12px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+/* Quick-paste digit on pinned rows. Fixed width so rows line up. */
+.gcm-clipboard-quick-key {
+  font-size: 0.85em;
+  font-feature-settings: "tnum";
+  min-width: 1em;
+  text-align: right;
 }

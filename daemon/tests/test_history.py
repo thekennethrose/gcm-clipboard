@@ -83,6 +83,30 @@ class HistoryTests(unittest.TestCase):
         self.history.set_pinned(second, True)
         self.assertEqual(self.previews(), ["second", "first", "loose"])
 
+    def test_pinned_entries_can_be_reordered(self):
+        a, b, c = (self.history.add_text(word) for word in ("a", "b", "c"))
+        self.history.add_text("loose")
+        for entry_id in (a, b, c):
+            self.history.set_pinned(entry_id, True)
+        self.assertEqual(self.previews(), ["c", "b", "a", "loose"])
+        self.assertTrue(self.history.move_pinned(a, 0))
+        self.assertEqual(self.previews(), ["a", "c", "b", "loose"])
+        self.assertTrue(self.history.move_pinned(a, 99))
+        self.assertEqual(self.previews(), ["c", "b", "a", "loose"])
+
+    def test_pinned_order_survives_new_copies(self):
+        a, b = self.history.add_text("a"), self.history.add_text("b")
+        self.history.set_pinned(a, True)
+        self.history.set_pinned(b, True)
+        self.history.move_pinned(a, 0)
+        self.history.add_text("b")  # re-copying bumps recency, not pinned order
+        self.assertEqual(self.previews(), ["a", "b"])
+
+    def test_move_rejects_unpinned_entries(self):
+        entry_id = self.history.add_text("loose")
+        self.assertFalse(self.history.move_pinned(entry_id, 0))
+        self.assertFalse(self.history.move_pinned(12345, 0))
+
     def test_unpinned_entry_drops_back_into_place(self):
         entry_id = self.history.add_text("old")
         self.history.add_text("new")

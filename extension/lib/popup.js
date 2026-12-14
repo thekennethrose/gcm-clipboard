@@ -2,8 +2,14 @@
 //
 // Structure: the HistoryPopup actor itself is an invisible backdrop covering
 // the whole stage, so a click anywhere outside the panel closes it. The
-// visible panel is its only child, positioned near the pointer. The gear in
-// the header swaps the list for the settings view at the same size.
+// visible panel is its child, positioned near the pointer, along with the
+// rows' right-click menu. The gear in the header swaps the list for the
+// settings view at the same size.
+//
+// Clicks: since GNOME 50, St.Button clicks are Clutter gestures, and an actor
+// that stops a button press cancels every gesture on that press, including
+// the buttons it contains. So no handler here may stop a press that lands on
+// a button it doesn't own.
 
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
@@ -13,11 +19,17 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 
-import {verticalBox} from './compat.js';
+import {grabHasKeyboard, verticalBox, verticalScrollBar} from './compat.js';
 import {HistoryRow} from './historyRow.js';
-import {DIM_OPACITY, SETTINGS_HINT, SettingsView} from './settingsView.js';
+import {RowMenu} from './rowMenu.js';
+import {DIM_OPACITY, SETTINGS_HINT, SettingsView, separator} from './settingsView.js';
 
 const KEY_HINT = '↑↓ select    ⏎ paste    Tab fuzzy/exact    Ctrl+P pin    Shift+Del remove';
+// Pinned entries double as a quick list: with the search box empty, digit
+// keys 1-9 then 0 paste the first ten pinned entries, in pinned order.
+const QUICK_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+// A pinned row being dragged to a new place.
+const DRAG_OPACITY = 160;
 
 export const HistoryPopup = GObject.registerClass(
 class HistoryPopup extends St.Widget {
@@ -46,12 +58,23 @@ class HistoryPopup extends St.Widget {
         // Bumped on every search and on close. A reply whose number is no
         // longer current is stale (the user kept typing) and gets dropped.
         this._requestSeq = 0;
+        // A press on a pinned row that may turn into a drag; see _onDragEvent().
+        this._drag = null;
 
         this._buildPanel();
-        this.connect('button-press-event', () => {
+        this._menu = new RowMenu();
+        this.add_child(this._menu.actor);
+
+        // A press that bubbles all the way up here may have landed outside the panel.
+        this.connect('button-press-event', (_actor, event) => {
+            const target = global.stage.get_event_actor(event);
+            if (this._panel.contains(target) || this._menu.actor.contains(target))
+                return Clutter.EVENT_PROPAGATE;
             this.close();
             return Clutter.EVENT_STOP;
         });
+        // Seen before any child: dismissing the menu and dragging rows.
+        this.connect('captured-event', (_actor, event) => this._onCapturedEvent(event));
     }
 
     // ---- public -----------------------------------------------------------
@@ -76,7 +99,7 @@ class HistoryPopup extends St.Widget {
         this.show();
 
         this._grab = Main.pushModal(this, {actionMode: Shell.ActionMode.POPUP});
-        if ((this._grab.get_seat_state() & Clutter.GrabState.KEYBOARD) === 0) {
+        if (!grabHasKeyboard(this._grab)) {
             // Something else holds the keyboard (an open menu, say). Back off.
             Main.popModal(this._grab);
             this._grab = null;
@@ -98,6 +121,8 @@ class HistoryPopup extends St.Widget {
         if (!this.visible)
             return;
         this._requestSeq++;
+        this._menu.close();
+        this._endDrag();
         this._showSettings(false);
         if (this._grab) {
             Main.popModal(this._grab);
@@ -119,8 +144,6 @@ class HistoryPopup extends St.Widget {
         // candidate-popup-content: the shell theme's own popup background,
         // border and shadow, so the panel follows light/dark like the shell does.
         this._panel = verticalBox({style_class: 'candidate-popup-content gcm-clipboard-popup', reactive: true});
-        // Clicks on the panel's own background must not reach the backdrop.
-        this._panel.connect('button-press-event', () => Clutter.EVENT_STOP);
 
         const header = new St.BoxLayout({style_class: 'gcm-clipboard-header', x_expand: true});
         this._header = header;
@@ -158,7 +181,9 @@ class HistoryPopup extends St.Widget {
         this._scroll.set_child(this._list);
         // St adds the child after its scrollbars, so the rows would paint over
         // the overlay scrollbar and take its clicks. Put the bar back on top.
-        this._scroll.set_child_above_sibling(this._scroll.vscroll, null);
+        const vscroll = verticalScrollBar(this._scroll);
+        if (vscroll)
+            this._scroll.set_child_above_sibling(vscroll, null);
 
         this._status = new St.Label({style_class: 'gcm-clipboard-status', visible: false, opacity: DIM_OPACITY});
         this._hint = new St.Label({style_class: 'gcm-clipboard-hint', text: KEY_HINT, opacity: DIM_OPACITY});
@@ -183,8 +208,12 @@ class HistoryPopup extends St.Widget {
         text.connect('key-press-event', (_actor, event) => this._onKeyPress(event));
     }
 
+    _workArea() {
+        return Main.layoutManager.getWorkAreaForMonitor(global.display.get_current_monitor());
+    }
+
     _placeNear(x, y) {
-        const area = Main.layoutManager.getWorkAreaForMonitor(global.display.get_current_monitor());
+        const area = this._workArea();
         const width = this._panel.width;
         const [, height] = this._panel.get_preferred_height(width);
 
@@ -275,19 +304,32 @@ class HistoryPopup extends St.Widget {
     }
 
     _setRows(entries, keepId = null) {
+        this._endDrag();
         this._list.destroy_all_children();
         this._selectedIndex = -1;
         this._rows = entries.map(entry => {
             const row = new HistoryRow(entry);
-            row.connect('clicked', () => this._choose(entry));
+            row.connect('clicked', (_row, button) => {
+                if (button === Clutter.BUTTON_SECONDARY) {
+                    const [x, y] = global.get_pointer();
+                    this._openMenu(row, x, y);
+                } else {
+                    this._choose(entry);
+                }
+            });
             this._list.add_child(row);
             return row;
         });
+        // Daemon results list pinned entries first. Mark where they end.
+        const nPinned = this._pinnedRowCount();
+        if (nPinned > 0 && nPinned < this._rows.length)
+            this._list.insert_child_at_index(listSeparator(), nPinned);
+        this._numberQuickKeys();
         const kept = this._rows.findIndex(row => row.entry.id === keepId);
         this._select(kept >= 0 ? kept : 0);
     }
 
-    // ---- selection & keys -------------------------------------------------
+    // ---- selection -------------------------------------------------------
 
     _select(index) {
         if (this._rows.length === 0)
@@ -308,6 +350,194 @@ class HistoryPopup extends St.Widget {
         this._onChoose(entry);
     }
 
+    _togglePinned(entry) {
+        this._client.setPinned(entry.id, !entry.pinned).catch(logFailure('toggle pin'));
+    }
+
+    _remove(entry) {
+        this._client.delete(entry.id).catch(logFailure('delete entry'));
+    }
+
+    // ---- quick keys -------------------------------------------------------
+
+    // Only with an empty search are the pinned rows in pinned order, so only
+    // then do the numbers (and the digit keys) apply.
+    _quickKeysActive() {
+        return this._searchEntry.get_text() === '' && !this._inSettings;
+    }
+
+    _numberQuickKeys() {
+        const active = this._quickKeysActive();
+        this._rows.slice(0, this._pinnedRowCount()).forEach((row, i) =>
+            row.setQuickKey(active ? QUICK_KEYS[i] ?? null : null));
+    }
+
+    /** The row a digit key pastes, or null. */
+    _quickKeyRow(event) {
+        if (!this._quickKeysActive())
+            return null;
+        const state = event.get_state();
+        const modifiers = Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK |
+            Clutter.ModifierType.SUPER_MASK;
+        if ((state & modifiers) !== 0)
+            return null;
+        // The character, not the keysym, so the number row and keypad both work.
+        const digit = String.fromCodePoint(event.get_key_unicode() || 0x20);
+        const index = QUICK_KEYS.indexOf(digit);
+        return index >= 0 && index < this._pinnedRowCount() ? this._rows[index] : null;
+    }
+
+    _pinnedRowCount() {
+        const index = this._rows.findIndex(row => !row.entry.pinned);
+        return index < 0 ? this._rows.length : index;
+    }
+
+    // ---- row menu ---------------------------------------------------------
+
+    _openMenu(row, x, y) {
+        this._select(this._rows.indexOf(row));
+        const {entry} = row;
+        this._menu.open([
+            {label: entry.pinned ? 'Unpin' : 'Pin', activate: () => this._togglePinned(entry)},
+            {label: 'Remove', activate: () => this._remove(entry)},
+        ], x, y, this._workArea());
+    }
+
+    _openMenuForSelection() {
+        const row = this._rows[this._selectedIndex];
+        if (!row)
+            return;
+        const [x, y] = row.get_transformed_position();
+        const [width, height] = row.get_transformed_size();
+        this._openMenu(row, x + width / 2, y + height);
+        this._menu.selectFirst();
+    }
+
+    _onCapturedEvent(event) {
+        const type = event.type();
+        if (this._menu.isOpen) {
+            const pressed = type === Clutter.EventType.BUTTON_PRESS ||
+                type === Clutter.EventType.TOUCH_BEGIN;
+            // A press outside the menu only closes it: stopping it here also
+            // keeps the row underneath from being clicked.
+            if (pressed && !this._menu.actor.contains(global.stage.get_event_actor(event))) {
+                this._menu.close();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        }
+        return this._onDragEvent(event, type);
+    }
+
+    // ---- dragging pinned rows ---------------------------------------------
+    //
+    // Pinned rows can be dragged into a new order when the search is empty
+    // (with a query the list is ranked by match, not by pinned order). The
+    // row moves live in the list; the daemon gets the new place on release.
+    // Stopping the first drag motion cancels the row's click, so a drag never
+    // pastes.
+
+    _onDragEvent(event, type) {
+        switch (type) {
+        case Clutter.EventType.BUTTON_PRESS: {
+            this._endDrag();
+            if (event.get_button() !== Clutter.BUTTON_PRIMARY || this._inSettings ||
+                this._searchEntry.get_text() !== '' || this._pinnedRowCount() < 2)
+                return Clutter.EVENT_PROPAGATE;
+            const row = this._rowContaining(global.stage.get_event_actor(event));
+            if (row?.entry.pinned)
+                this._drag = {row, startY: event.get_coords()[1], from: this._rows.indexOf(row), active: false};
+            return Clutter.EVENT_PROPAGATE;
+        }
+        case Clutter.EventType.MOTION: {
+            if (!this._drag)
+                return Clutter.EVENT_PROPAGATE;
+            const [x, y] = event.get_coords();
+            if (!this._drag.active) {
+                const threshold = St.Settings.get().drag_threshold;
+                if (Math.abs(y - this._drag.startY) < threshold)
+                    return Clutter.EVENT_PROPAGATE;
+                this._beginDrag();
+            }
+            this._dragTo(x, y);
+            return Clutter.EVENT_STOP;
+        }
+        case Clutter.EventType.BUTTON_RELEASE: {
+            const drag = this._drag;
+            if (!drag?.active) {
+                this._drag = null;
+                return Clutter.EVENT_PROPAGATE;
+            }
+            this._endDrag();
+            const to = this._rows.indexOf(drag.row);
+            if (to !== drag.from) {
+                this._client.movePinned(drag.row.entry.id, to).catch(error => {
+                    logFailure('move pinned entry')(error);
+                    this._refresh(); // put the rows back as the daemon has them
+                });
+            }
+            return Clutter.EVENT_STOP;
+        }
+        default:
+            return Clutter.EVENT_PROPAGATE;
+        }
+    }
+
+    _rowContaining(actor) {
+        for (; actor && actor !== this._list; actor = actor.get_parent()) {
+            if (actor instanceof HistoryRow)
+                return actor;
+        }
+        return null;
+    }
+
+    _beginDrag() {
+        const {row} = this._drag;
+        this._drag.active = true;
+        // Before GNOME 50 the button tracks the press itself; let it go.
+        row.fake_release();
+        row.opacity = DRAG_OPACITY;
+        this._select(this._rows.indexOf(row));
+    }
+
+    _dragTo(x, y) {
+        const {row} = this._drag;
+        const [ok, , listY] = this._list.transform_stage_point(x, y);
+        if (!ok)
+            return;
+        // Lay the other pinned rows out as if the dragged one weren't there,
+        // and drop it before the first whose middle is below the pointer.
+        // Working from that layout, not the live one, keeps it from flickering.
+        const others = this._rows.slice(0, this._pinnedRowCount()).filter(r => r !== row);
+        let top = 0;
+        let to = others.length;
+        for (const [i, other] of others.entries()) {
+            const height = other.height;
+            if (listY < top + height / 2) {
+                to = i;
+                break;
+            }
+            top += height;
+        }
+        const from = this._rows.indexOf(row);
+        if (to === from)
+            return;
+        this._rows.splice(from, 1);
+        this._rows.splice(to, 0, row);
+        this._list.set_child_at_index(row, to);
+        this._selectedIndex = to;
+        this._numberQuickKeys();
+        ensureActorVisibleInScrollView(this._scroll, row);
+    }
+
+    _endDrag() {
+        if (this._drag?.active)
+            this._drag.row.opacity = 255;
+        this._drag = null;
+    }
+
+    // ---- keys -------------------------------------------------------------
+
     _onKeyPress(event) {
         const key = event.get_key_symbol();
         const state = event.get_state();
@@ -315,7 +545,26 @@ class HistoryPopup extends St.Widget {
         const shift = (state & Clutter.ModifierType.SHIFT_MASK) !== 0;
         const entry = this._selectedEntry();
 
+        if (this._menu.isOpen && this._menu.handleKey(key) === Clutter.EVENT_STOP)
+            return Clutter.EVENT_STOP;
+
+        // A digit with a matching pinned entry pastes it; any other digit
+        // goes into the search box like normal text.
+        const quickRow = this._quickKeyRow(event);
+        if (quickRow) {
+            this._choose(quickRow.entry);
+            return Clutter.EVENT_STOP;
+        }
+
         switch (key) {
+        case Clutter.KEY_Menu:
+            this._openMenuForSelection();
+            break;
+        case Clutter.KEY_F10:
+            if (!shift)
+                return Clutter.EVENT_PROPAGATE;
+            this._openMenuForSelection();
+            break;
         case Clutter.KEY_Escape:
             this.close();
             break;
@@ -340,14 +589,14 @@ class HistoryPopup extends St.Widget {
             if (!shift)
                 return Clutter.EVENT_PROPAGATE; // plain Delete edits the search text
             if (entry)
-                this._client.delete(entry.id).catch(logFailure('delete entry'));
+                this._remove(entry);
             break;
         case Clutter.KEY_p:
         case Clutter.KEY_P:
             if (!ctrl)
                 return Clutter.EVENT_PROPAGATE;
             if (entry)
-                this._client.setPinned(entry.id, !entry.pinned).catch(logFailure('toggle pin'));
+                this._togglePinned(entry);
             break;
         default:
             return Clutter.EVENT_PROPAGATE;
@@ -357,6 +606,12 @@ class HistoryPopup extends St.Widget {
         return Clutter.EVENT_STOP;
     }
 });
+
+function listSeparator() {
+    const line = separator();
+    line.add_style_class_name('gcm-clipboard-list-separator');
+    return line;
+}
 
 function logFailure(what) {
     return error => console.error(`gcm-clipboard: failed to ${what}: ${error.message}`);
