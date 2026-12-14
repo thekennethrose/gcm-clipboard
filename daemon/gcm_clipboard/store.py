@@ -36,11 +36,12 @@ CREATE TABLE IF NOT EXISTS entries (
     search_key  TEXT    NOT NULL,  -- see payload.py
     blob_name   TEXT,              -- file under blobs/; NULL for text
     last_used   INTEGER NOT NULL,
-    pinned      INTEGER NOT NULL DEFAULT 0
+    pinned      INTEGER NOT NULL DEFAULT 0,
+    pin_order   INTEGER            -- position among pinned entries; NULL when unpinned
 );
 CREATE INDEX IF NOT EXISTS entries_by_recency ON entries (last_used DESC);
-PRAGMA user_version = 1;
 """
+SCHEMA_VERSION = 2
 
 _ENTRY_COLUMNS = "id, kind, mime, search_key, blob_name, last_used, pinned"
 
@@ -58,6 +59,7 @@ class Store:
         self._db = sqlite3.connect(root / "history.sqlite3")
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        self._migrate()
 
         self._last_stamp = self._db.execute("SELECT COALESCE(MAX(last_used), 0) FROM entries").fetchone()[0]
         self._sweep_orphan_blobs()
@@ -78,11 +80,44 @@ class Store:
         )
 
     def set_pinned(self, entry_id: int, pinned: bool) -> bool:
+        """Pin (to the top of the pinned group) or unpin an entry."""
         with self._db:
-            cursor = self._db.execute(
-                "UPDATE entries SET pinned = ? WHERE id = ?", (int(pinned), entry_id)
+            row = self._db.execute("SELECT pinned FROM entries WHERE id = ?", (entry_id,)).fetchone()
+            if row is None:
+                return False
+            if bool(row["pinned"]) == pinned:
+                return True  # already so: keep its place in the pinned order
+            if pinned:
+                self._db.execute(
+                    "UPDATE entries SET pinned = 1, pin_order ="
+                    " (SELECT COALESCE(MIN(pin_order), 0) - 1 FROM entries WHERE pinned = 1)"
+                    " WHERE id = ?",
+                    (entry_id,),
+                )
+            else:
+                self._db.execute(
+                    "UPDATE entries SET pinned = 0, pin_order = NULL WHERE id = ?", (entry_id,)
+                )
+        return True
+
+    def move_pinned(self, entry_id: int, position: int) -> bool:
+        """Move a pinned entry to `position` (0 = top) in the pinned order.
+
+        Positions past the end mean the end. Returns False if the entry is
+        missing or not pinned.
+        """
+        with self._db:
+            order = [row["id"] for row in self._db.execute(
+                "SELECT id FROM entries WHERE pinned = 1 ORDER BY pin_order, last_used DESC"
+            )]
+            if entry_id not in order:
+                return False
+            order.remove(entry_id)
+            order.insert(min(position, len(order)), entry_id)
+            self._db.executemany(
+                "UPDATE entries SET pin_order = ? WHERE id = ?", list(enumerate(order))
             )
-        return cursor.rowcount > 0
+        return True
 
     def delete(self, entry_id: int) -> bool:
         return self._remove("WHERE id = ?", (entry_id,)) > 0
@@ -122,8 +157,12 @@ class Store:
             return None
 
     def iter_search_keys(self) -> Iterator[tuple[Entry, str]]:
-        """Every entry with its full search key, most recently used first."""
-        rows = self._db.execute(f"SELECT {_ENTRY_COLUMNS} FROM entries ORDER BY last_used DESC")
+        """Every entry with its full search key: pinned entries in their pinned
+        order, then the rest most recently used first."""
+        rows = self._db.execute(
+            f"SELECT {_ENTRY_COLUMNS} FROM entries"
+            " ORDER BY pinned DESC, pin_order, last_used DESC"
+        )
         for row in rows:
             yield self._to_entry(row), row["search_key"]
 
@@ -131,6 +170,23 @@ class Store:
         return self._db.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
 
     # ---- internals --------------------------------------------------------
+
+    def _migrate(self) -> None:
+        (version,) = self._db.execute("PRAGMA user_version").fetchone()
+        if version >= SCHEMA_VERSION:
+            return
+        with self._db:
+            columns = {row["name"] for row in self._db.execute("PRAGMA table_info(entries)")}
+            if "pin_order" not in columns:
+                # Version 1: pinned entries were shown newest first. Keep that order.
+                self._db.execute("ALTER TABLE entries ADD COLUMN pin_order INTEGER")
+                pinned = [row["id"] for row in self._db.execute(
+                    "SELECT id FROM entries WHERE pinned = 1 ORDER BY last_used DESC"
+                )]
+                self._db.executemany(
+                    "UPDATE entries SET pin_order = ? WHERE id = ?", list(enumerate(pinned))
+                )
+            self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _upsert(
         self,

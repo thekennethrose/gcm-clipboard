@@ -20,6 +20,8 @@ class HistoryRow extends St.Button {
             x_expand: true,
             can_focus: false, // focus stays in the search box; arrows move the selection
             track_hover: true,
+            // Right-click opens the row's menu: 'clicked' reports which button.
+            button_mask: St.ButtonMask.ONE | St.ButtonMask.THREE,
         });
         this.entry = entry;
 
@@ -27,9 +29,23 @@ class HistoryRow extends St.Button {
         if (entry.kind === 'image' && entry.imagePath)
             box.add_child(this._thumbnail(entry.imagePath));
         box.add_child(this._label(entry));
-        if (entry.pinned)
+        if (entry.pinned) {
             box.add_child(this._pinMarker());
+            // Quick-paste number, set by the popup; empty keeps the column's width.
+            this._quickKey = new St.Label({
+                style_class: 'gcm-clipboard-quick-key',
+                opacity: 180,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            box.add_child(this._quickKey);
+        }
         this.set_child(box);
+    }
+
+    /** Show the digit that pastes this row, or null for none. */
+    setQuickKey(digit) {
+        if (this._quickKey)
+            this._quickKey.text = digit ?? '';
     }
 
     setSelected(selected) {

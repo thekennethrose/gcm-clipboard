@@ -51,6 +51,7 @@ class DaemonService:
             "GetContent": self._get_content,
             "Delete": self._delete,
             "SetPinned": self._set_pinned,
+            "MovePinned": self._move_pinned,
             "Clear": self._clear,
         }
         history.subscribe(self._emit_history_changed)
@@ -133,6 +134,11 @@ class DaemonService:
         entry_id, pinned = params.unpack()
         if not self._history.set_pinned(entry_id, pinned):
             raise NotFound(f"no entry {entry_id}")
+
+    def _move_pinned(self, params: GLib.Variant) -> None:
+        entry_id, position = params.unpack()
+        if not self._history.move_pinned(entry_id, position):
+            raise NotFound(f"no pinned entry {entry_id}")
 
     def _clear(self, params: GLib.Variant) -> GLib.Variant:
         (keep_pinned,) = params.unpack()

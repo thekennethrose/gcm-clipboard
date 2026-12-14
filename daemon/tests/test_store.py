@@ -46,6 +46,26 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.ids_newest_first(), [keep])
         self.assertEqual(self.store.clear(keep_pinned=False), 1)
 
+    def test_version_1_database_keeps_pinned_order(self):
+        import sqlite3
+        self.store.close()
+        db = sqlite3.connect(self.root / "history.sqlite3")
+        db.executescript(
+            "DROP TABLE entries;"
+            "CREATE TABLE entries (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, mime TEXT NOT NULL,"
+            " digest TEXT NOT NULL UNIQUE, text TEXT, search_key TEXT NOT NULL, blob_name TEXT,"
+            " last_used INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0);"
+            "INSERT INTO entries VALUES (1, 'text', 'm', 'd1', 'old', 'old', NULL, 10, 1);"
+            "INSERT INTO entries VALUES (2, 'text', 'm', 'd2', 'new', 'new', NULL, 20, 1);"
+            "INSERT INTO entries VALUES (3, 'text', 'm', 'd3', 'loose', 'loose', NULL, 30, 0);"
+            "PRAGMA user_version = 1;"
+        )
+        db.close()
+        self.store = Store(self.root, clock=lambda: 1_000)
+        self.assertEqual(self.ids_newest_first(), [2, 1, 3])
+        self.assertTrue(self.store.move_pinned(1, 0))
+        self.assertEqual(self.ids_newest_first(), [1, 2, 3])
+
     def test_text_round_trip(self):
         entry_id = self.store.put_text("héllo\n  world")
         self.assertEqual(self.store.read_payload(entry_id), (TEXT_MIME, "héllo\n  world".encode()))

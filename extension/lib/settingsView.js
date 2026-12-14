@@ -1,5 +1,5 @@
-// In-popup settings: auto-paste, terminal-aware paste, the shortcut and the
-// history size. The popup swaps this in for the history list at the same
+// In-popup settings: auto-paste, terminal-aware paste, the shortcut, the
+// history size and clearing the history. The popup swaps this in for the history list at the same
 // size, so the panel never jumps. Colors all come from the shell theme's own
 // classes, so light/dark and the accent color follow the system.
 
@@ -20,6 +20,9 @@ const MAX_ITEMS_MAX = 10000;
 const MAX_ITEMS_STEP = 10;
 // Lowering the limit deletes entries, so wait for the user to stop clicking or typing.
 const MAX_ITEMS_APPLY_DELAY_MS = 800;
+// Clearing takes a second click; the armed button disarms itself after this long.
+const CLEAR_CONFIRM_TIMEOUT_MS = 4000;
+const CLEAR_SUBTITLE = 'Pinned entries are kept';
 // Secondary text: the theme's own text color at reduced opacity, so it suits light and dark.
 export const DIM_OPACITY = 166;
 const INSENSITIVE_OPACITY = 115;
@@ -37,6 +40,7 @@ export class SettingsView {
         this._onBack = onBack;
         this._recording = false;
         this._applyId = 0;
+        this._clearArmId = 0;
         this._settingsIds = [];
 
         this.actor = verticalBox({style_class: 'gcm-clipboard-settings-view', x_expand: true});
@@ -58,17 +62,22 @@ export class SettingsView {
             this._setCount(await this._client.getMaxItems());
             this._setCountEnabled(true);
             this._countSubtitle.text = 'Pinned entries don’t count';
+            this._setClearEnabled(true);
+            this._clearSubtitle.text = CLEAR_SUBTITLE;
         } catch (error) {
             console.warn(`gcm-clipboard: failed to read history size: ${error.message}`);
             this._setCount('');
             this._setCountEnabled(false);
             this._countSubtitle.text = 'Clipboard daemon is not responding';
+            this._setClearEnabled(false);
+            this._clearSubtitle.text = 'Clipboard daemon is not responding';
         }
     }
 
     /** Called when the view is hidden: finish anything in flight. */
     leave() {
         this.cancelRecording();
+        this._disarmClear();
         if (this._applyId) {
             GLib.source_remove(this._applyId);
             this._applyId = 0;
@@ -145,7 +154,8 @@ export class SettingsView {
             this._autoPasteRow, separator(),
             this._terminalRow, separator(),
             this._shortcutRow(), separator(),
-            this._countRowBuild(),
+            this._countRowBuild(), separator(),
+            this._clearRowBuild(),
         ])
             body.add_child(child);
         return body;
@@ -201,6 +211,20 @@ export class SettingsView {
         this._countRow = settingRow('Entries to keep', 'Pinned entries don’t count', stepper);
         this._countSubtitle = this._countRow.subtitle;
         return this._countRow;
+    }
+
+    _clearRowBuild() {
+        this._clearButton = new St.Button({
+            style_class: 'button gcm-clipboard-clear',
+            label: 'Clear all',
+            accessible_name: 'Clear all history',
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._clearButton.connect('clicked', () => this._onClearClicked());
+        this._clearRow = settingRow('Clear history', CLEAR_SUBTITLE, this._clearButton);
+        this._clearSubtitle = this._clearRow.subtitle;
+        return this._clearRow;
     }
 
     // ---- behaviour --------------------------------------------------------
@@ -267,6 +291,46 @@ export class SettingsView {
         this._countRow.opacity = enabled ? 255 : INSENSITIVE_OPACITY;
     }
 
+    _setClearEnabled(enabled) {
+        this._clearButton.reactive = enabled;
+        this._clearButton.can_focus = enabled;
+        this._clearRow.opacity = enabled ? 255 : INSENSITIVE_OPACITY;
+    }
+
+    _onClearClicked() {
+        if (!this._clearArmId) {
+            // First click only arms the button: clearing can't be undone.
+            this._clearButton.label = 'Confirm';
+            this._clearButton.accessible_name = 'Confirm clearing all history';
+            this._clearButton.add_style_pseudo_class('checked');
+            this._clearSubtitle.text = 'Click again to delete all unpinned entries';
+            this._clearArmId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CLEAR_CONFIRM_TIMEOUT_MS, () => {
+                this._clearArmId = 0;
+                this._disarmClear();
+                return GLib.SOURCE_REMOVE;
+            });
+            return;
+        }
+        this._disarmClear();
+        this._client.clear(true).then(removed => {
+            this._clearSubtitle.text = removed === 1 ? 'Removed 1 entry' : `Removed ${removed} entries`;
+        }).catch(error => {
+            console.error(`gcm-clipboard: failed to clear history: ${error.message}`);
+            this._clearSubtitle.text = 'Couldn’t clear: clipboard daemon is not responding';
+        });
+    }
+
+    _disarmClear() {
+        if (this._clearArmId) {
+            GLib.source_remove(this._clearArmId);
+            this._clearArmId = 0;
+        }
+        this._clearButton.label = 'Clear all';
+        this._clearButton.accessible_name = 'Clear all history';
+        this._clearButton.remove_style_pseudo_class('checked');
+        this._clearSubtitle.text = CLEAR_SUBTITLE;
+    }
+
     _setCount(value) {
         this._countEntry.text = String(value);
         // Showing the daemon's value is not a user edit: nothing to apply.
@@ -319,6 +383,9 @@ export class SettingsView {
         if (this._applyId)
             GLib.source_remove(this._applyId);
         this._applyId = 0;
+        if (this._clearArmId)
+            GLib.source_remove(this._clearArmId);
+        this._clearArmId = 0;
         for (const id of this._settingsIds)
             this._settings.disconnect(id);
         this._settingsIds = [];
@@ -360,7 +427,7 @@ function iconButton(iconName, accessibleName) {
     });
 }
 
-function separator() {
+export function separator() {
     // Nested like PopupSeparatorMenuItem so the theme's separator color applies.
     const line = new St.Widget({style_class: 'popup-separator-menu-item-separator', x_expand: true});
     return new St.Bin({style_class: 'popup-separator-menu-item gcm-clipboard-separator', child: line, x_expand: true});

@@ -7,7 +7,7 @@ up to a history size you choose, finds them with fuzzy or exact search, and
 opens its list right at the mouse pointer.
 
 > **Status: v0.1.** The daemon is tested end to end over D-Bus, and the
-> shell extension runs day to day on GNOME Shell 46 (Wayland).
+> shell extension runs day to day on GNOME Shell 46 and 50 (Wayland).
 
 ## Why it's two pieces
 
@@ -27,12 +27,12 @@ can't take the shell down with it. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 
 ## Requirements
 
-- GNOME Shell **45 or newer** (Ubuntu 24.04+, Debian 13+)
+- GNOME Shell **45 to 50** (Ubuntu 24.04, 25.04, 25.10 and 26.04; Debian 13+)
 - `python3` and `python3-gi`, already present on any GNOME desktop
 - `git`, `make` and `glib-compile-schemas` to install
   (`sudo apt install git make libglib2.0-bin`)
 - Optional, for `make test`: `nodejs` (extension tests are skipped without it)
-- Works on Wayland and X11 sessions
+- Works on Wayland and X11 sessions (GNOME 50, as on Ubuntu 26.04, is Wayland-only)
 
 ## Install
 
@@ -65,6 +65,9 @@ Press **Ctrl+Shift+V**.
 | ⚙ (gear) | settings, in place of the list (Esc goes back) |
 | Ctrl+P | pin / unpin (pinned entries never expire) |
 | Shift+Delete | remove from history |
+| right-click / Menu / Shift+F10 | menu with Pin/Unpin and Remove |
+| drag a pinned entry | reorder pinned entries (with the search box empty) |
+| 1 … 9, 0 | paste pinned entry 1-10 (with the search box empty; the number shows on the row) |
 | Esc / click outside | close |
 
 **Fuzzy** matches characters in order with gaps allowed (`gco` finds
@@ -76,7 +79,8 @@ and any capital letter makes the search case-sensitive.
 
 - **Quick settings:** click the gear in the popup to turn auto-paste and
   terminal-aware paste on or off, record a new shortcut (click it, then press
-  the keys; Backspace disables it) and set how many entries to keep.
+  the keys; Backspace disables it), set how many entries to keep, and clear
+  the history (click **Clear all**, then **Confirm**; pinned entries stay).
 - **Everything else** (default search mode, entries shown, popup width):
   `gnome-extensions prefs gcm-clipboard@gcmclipboard.github.io`
 - **History size** is also in `~/.config/gcm-clipboard/daemon.conf`:

@@ -89,7 +89,7 @@ under plain `unittest` with no desktop at all.
 
 ```
 ~/.local/share/gcm-clipboard/
-  history.sqlite3     one row per entry: kind, mime, digest, text, search_key, last_used, pinned
+  history.sqlite3     one row per entry: kind, mime, digest, text, search_key, last_used, pinned, pin_order
   blobs/<sha256>.png  image bytes; the extension reads thumbnails straight from here
 ~/.config/gcm-clipboard/daemon.conf
 ```
@@ -99,6 +99,8 @@ under plain `unittest` with no desktop at all.
   wall clock stalls or steps backwards, so "newest" is always well defined.
   `History.search` lists pinned entries above all others, with or without a
   query; each group is ranked on its own and the result limit applies after.
+  With an empty query pinned entries follow `pin_order` (newly pinned go on
+  top; `MovePinned` reorders them), the rest newest-first.
 - **Retention:** after every add, unpinned rows beyond the newest `max_items`
   are deleted along with their blob files. Pinned rows never count against
   the limit and never expire.
@@ -136,7 +138,7 @@ built in memory on first search and dropped whenever history changes.
 
 [`daemon/gcm_clipboard/interface.xml`](../daemon/gcm_clipboard/interface.xml) is the
 contract, documented inline. In short: `AddText`, `AddImage`, `Search`,
-`GetContent`, `Delete`, `SetPinned`, `Clear`, a read/write `MaxItems`
+`GetContent`, `Delete`, `SetPinned`, `MovePinned`, `Clear`, a read/write `MaxItems`
 property, and a `HistoryChanged` signal.
 
 ## Decisions worth knowing
